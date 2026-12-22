@@ -4,6 +4,7 @@ security_map.json
 ExportToACB.vbs
 !ExportToACB.sample.vbs
 qimpexp_run.bat
+*.bak
 
 # ACB spreadsheets (personal financial data)
 *.xlsx

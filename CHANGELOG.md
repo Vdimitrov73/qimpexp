@@ -5,6 +5,19 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 Versioning follows [Semantic Versioning](https://semver.org/).
 
 ---
+
+## [1.1.7] — 2026-12-22
+
+### Fixed
+- `ca_calendar.py`: TSX weekend observance now shifts New Year's Day, Canada Day, and Christmas to the following Monday; Boxing Day advances past weekends and observed Christmas (fixes 2026-12-28); Family Day gated on `year >= 2008`; year-boundary lookups hardened.
+- `qif_importer.py`: Atomic workbook save (temp file + `os.replace`), Excel `~$` lock-file and writability pre-flight, backup restore on save failure, layout header validation, manual F–J override warning, QIF `O` (commission) parsing, Excel serial-date dedup, guarded QIF date parsing, and narrowed share-balance error handling.
+- `qimpexp.py`: Fixed setup-wizard re-resolve duplication, per-transaction skip warnings, non-zero exit on missing `--acb`, and warning for ignored flags in `--import-qif` mode.
+- `qif_writer.py`: Emit QIF `O` (commission) lines on Buy/Sell export.
+- `ExportToACB.sample.vbs`: Propagate `qimpexp` exit code instead of unconditionally reporting success.
+
+### Changed
+- Tracked `test_qimpexp.py` in Git, added test and `--help` smoke-test gates to GitLab CI and GitHub Actions, pinned dependencies in `requirements*.txt`, and aligned `BUILD_EXE.md` / `CLAUDE.md`.
+
 ## [1.1.6] — 2026-10-09
 
 ### Fixed
