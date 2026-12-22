@@ -218,11 +218,19 @@ bat.WriteLine "echo  ============================================"
 bat.WriteLine "pause > nul"
 bat.Close
 
-wsh.Run """" & batPath & """", 1, True
+Dim rc
+rc = wsh.Run("""" & batPath & """", 1, True)
 
 On Error Resume Next
 fso.DeleteFile batPath
 On Error GoTo 0
+
+If rc <> 0 Then
+    MsgBox "QImpExp failed with exit code " & rc & "." & vbCrLf & vbCrLf & _
+           "Review the console output above and the ACB workbook before retrying.", _
+           vbCritical + vbSystemModal, "ExportToACB"
+    WScript.Quit rc
+End If
 
 MsgBox "Export + Import complete!" & vbCrLf & vbCrLf & _
        "Year   :  " & yearNow & vbCrLf & _

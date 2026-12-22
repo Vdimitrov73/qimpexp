@@ -115,7 +115,7 @@ def _head(text: str):
 # CLI argument parsing
 # ===========================================================================
 
-def parse_args(argv=None):
+def _build_arg_parser():
     parser = argparse.ArgumentParser(
         prog="qimpexp",
         description="Convert ACB Excel workbook to Quicken QIF files, and back.",
@@ -150,7 +150,11 @@ Run without arguments for interactive menu mode.
     # Phase 2: import
     parser.add_argument("--import-qif", metavar="QIF_PATH",
                         help="Import a QIF file into the ACB workbook (Phase 2)")
-    return parser.parse_args(argv)
+    return parser
+
+
+def parse_args(argv=None):
+    return _build_arg_parser().parse_args(argv)
 
 
 def _parse_date_arg(value, name):
@@ -263,12 +267,14 @@ def run_export_pipeline(
         security_map = interactive_security_setup(tickers_needed)
 
     resolved = []
+    unresolved = []
     unresolved_tickers = set()
 
     for txn in mode_filtered:
         account = resolve_account(txn, account_periods, default_account=default_account,
                                   verbose=verbose)
         if account is None:
+            unresolved.append(txn)
             unresolved_tickers.add(txn["ticker"])
             continue
         security = resolve_security(txn, security_map, verbose=verbose)
@@ -287,28 +293,27 @@ def run_export_pipeline(
         if answer == "y":
             new_periods = interactive_account_setup(sorted(unresolved_tickers))
             account_periods.update(new_periods)
-            # Re-resolve only the previously unresolved transactions
-            for txn in mode_filtered:
-                if txn["ticker"] not in unresolved_tickers:
-                    continue
+            # Re-resolve ONLY the previously unresolved transactions
+            still_unresolved = []
+            for txn in unresolved:
                 account = resolve_account(txn, account_periods,
                                           default_account=default_account,
                                           verbose=verbose)
                 if account is None:
+                    still_unresolved.append(txn)
                     continue
                 security = resolve_security(txn, security_map, verbose=verbose)
                 txn = dict(txn)
                 txn["account_name"] = account
                 txn["security_name"] = security
                 resolved.append(txn)
+            unresolved = still_unresolved
 
-    for txn in mode_filtered:
-        if txn["ticker"] in unresolved_tickers and not any(
-                r["ticker"] == txn["ticker"] for r in resolved):
-            w = (f"[SKIP] {txn['source_sheet']} row {txn['source_row_number']}: "
-                 f"no account for {txn['ticker']} on {txn['trade_date']} — skipped")
-            if w not in warnings:
-                warnings.append(w)
+    for txn in unresolved:
+        w = (f"[SKIP] {txn['source_sheet']} row {txn['source_row_number']}: "
+             f"no account for {txn['ticker']} on {txn['trade_date']} — skipped")
+        if w not in warnings:
+            warnings.append(w)
 
     skipped = len(mode_filtered) - len(resolved)
 
@@ -870,7 +875,9 @@ def main(argv=None):
         args = parse_args(argv)
 
         if not args.acb:
-            parse_args(["--help"]); return 0
+            _build_arg_parser().print_help(file=sys.stderr)
+            print("\nERROR: --acb is required.", file=sys.stderr)
+            return 2
 
         acb_path = Path(args.acb)
         if not acb_path.exists():
@@ -883,6 +890,14 @@ def main(argv=None):
             if security_map is None:
                 print("ERROR: security_map.json required for import.", file=sys.stderr)
                 sys.exit(1)
+            ignored_flags = [flag for flag, val in (
+                ("--year", args.year), ("--start", args.start),
+                ("--end", args.end), ("--funds", args.funds),
+                ("--account", args.account)) if val]
+            if ignored_flags:
+                print(f"WARNING: {', '.join(ignored_flags)} ignored on import "
+                      f"(--import-qif does not apply date/fund/account filters).",
+                      file=sys.stderr)
             result = import_qif_to_acb(
                 qif_path=Path(args.import_qif), acb_path=acb_path,
                 security_map=security_map,

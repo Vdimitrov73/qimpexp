@@ -6,7 +6,7 @@ Buy/Sell date: settlement date converted back to trade date via prev_trading_day
 DRIP Buy (col K marker): sheet date is already settlement → no conversion;
 a Memo DRIP line is added so re-import maps it back drip-aware.
 RtrnCapX blocks: D N Y U T L[$] lines — no I or Q lines.
-Buy/Sell blocks: D N Y I Q U T [M] lines.
+Buy/Sell blocks: D N Y I Q U T [O] [M] lines.
 """
 
 from collections import defaultdict
@@ -97,6 +97,9 @@ def _build_qif_block(txn: dict) -> list:
         if amount is not None:
             lines.append(f"U{_fmt_amount(amount)}")
             lines.append(f"T{_fmt_amount(amount)}")
+        commission = txn.get("commission")
+        if commission is not None and commission != 0:
+            lines.append(f"O{_fmt_amount(commission)}")
         if is_drip:
             lines.append("MDRIP")
 

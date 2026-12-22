@@ -22,6 +22,8 @@ Insertion order: rows are inserted in date order using ws.insert_rows(), exactly
   that already has 2025 rows works correctly.
 """
 
+from __future__ import annotations
+
 import filecmp
 import os
 import re
@@ -34,6 +36,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 
 from ca_calendar import next_trading_day
+from parsers import _excel_date_to_python
 
 try:
     import openpyxl
@@ -188,8 +191,20 @@ MONTH_MAP = {
 }
 
 
-def _parse_cell_date(val) -> date | None:
-    """Parse a worksheet cell value (datetime, date, or string) to a date."""
+def _parse_cell_date(val, warnings=None, context: str = "") -> date | None:
+    """Parse a worksheet cell value (datetime, date, string, or Excel serial) to a date.
+
+    If *warnings* is provided, append a warning for any non-empty value that
+    cannot be parsed.
+    """
+    def _cant_parse():
+        if warnings is not None:
+            w = (f"[WARN] {context or 'cell'}: cannot parse date {val!r} "
+                 f"— excluded from date ordering/dedup")
+            if w not in warnings:
+                warnings.append(w)
+        return None
+
     if val is None:
         return None
     if isinstance(val, datetime):
@@ -197,24 +212,30 @@ def _parse_cell_date(val) -> date | None:
     if isinstance(val, date):
         return val
     s = str(val).strip()
+    if not s:
+        return None
     # YYYY-MMM-DD  (workbook format)
     m = re.match(r"(\d{4})-([A-Za-z]{3})-(\d{2})", s)
     if m:
         month = MONTH_MAP.get(m.group(2).lower())
         if month is None:
-            return None
+            return _cant_parse()
         try:
             return date(int(m.group(1)), month, int(m.group(3)))
         except ValueError:
-            return None
+            return _cant_parse()
     # YYYY-MM-DD
     m = re.match(r"(\d{4})-(\d{2})-(\d{2})", s)
     if m:
         try:
             return date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
         except ValueError:
-            return None
-    return None
+            return _cant_parse()
+    # Excel numeric date serial (e.g. 45672)
+    serial_date = _excel_date_to_python(s)
+    if serial_date is not None:
+        return serial_date
+    return _cant_parse()
 
 
 def _find_last_data_row(ws) -> int:
@@ -227,20 +248,24 @@ def _find_last_data_row(ws) -> int:
     return last
 
 
-def _find_insertion_row(ws, target_date: date, last_data_row: int) -> int:
+def _find_insertion_row(ws, target_date: date, last_data_row: int,
+                        warnings=None, ticker: str = "") -> int:
     """
     Return the row number to INSERT BEFORE, so the new row ends up after
     all existing rows with the same or earlier date.  Mirrors update_acb.py.
     """
     insert_after = 1
     for r in range(2, last_data_row + 1):
-        d = _parse_cell_date(ws.cell(r, 1).value)
+        context = f"{ticker} row {r}" if ticker else f"row {r}"
+        d = _parse_cell_date(ws.cell(r, 1).value,
+                             warnings=warnings, context=context)
         if d is not None and d <= target_date:
             insert_after = r
     return insert_after + 1
 
 
-def _get_existing_rows(ws, last_data_row: int) -> Counter:
+def _get_existing_rows(ws, last_data_row: int,
+                       warnings=None, ticker: str = "") -> Counter:
     """
     Return a Counter of (date, type_str, round(price,7), round(shares,4)) ->
     occurrence count, for duplicate detection. Each row already in the sheet
@@ -251,7 +276,9 @@ def _get_existing_rows(ws, last_data_row: int) -> Counter:
         txn_type = ws.cell(r, 2).value
         if not txn_type:
             continue
-        d = _parse_cell_date(ws.cell(r, 1).value)
+        context = f"{ticker} row {r}" if ticker else f"row {r}"
+        d = _parse_cell_date(ws.cell(r, 1).value,
+                             warnings=warnings, context=context)
         price_val  = ws.cell(r, 3).value
         shares_val = ws.cell(r, 4).value
         if d and txn_type and price_val is not None:
@@ -269,7 +296,8 @@ def _get_existing_rows(ws, last_data_row: int) -> Counter:
     return existing
 
 
-def _get_drip_keys(ws, last_data_row: int) -> Counter:
+def _get_drip_keys(ws, last_data_row: int,
+                   warnings=None, ticker: str = "") -> Counter:
     """
     Return a Counter like _get_existing_rows but counting only rows whose
     col K marker (stripped, case-insensitive) is DRIP. Used to warn when a
@@ -286,7 +314,9 @@ def _get_drip_keys(ws, last_data_row: int) -> Counter:
         k_val = ws.cell(r, 11).value
         if not (isinstance(k_val, str) and k_val.strip().upper() == "DRIP"):
             continue
-        d = _parse_cell_date(ws.cell(r, 1).value)
+        context = f"{ticker} row {r}" if ticker else f"row {r}"
+        d = _parse_cell_date(ws.cell(r, 1).value,
+                             warnings=warnings, context=context)
         price_val  = ws.cell(r, 3).value
         shares_val = ws.cell(r, 4).value
         if d and txn_type and price_val is not None:
@@ -310,7 +340,7 @@ def _format_date_str(d: date) -> str:
     return f"{d.year}-{months[d.month - 1]}-{d.day:02d}"
 
 
-def _get_share_balance_before_row(ws, insert_row: int):
+def _get_share_balance_before_row(ws, insert_row: int, warnings=None):
     """
     Compute share balance by accumulating Buy/Sell shares from col D
     up to (but not including) insert_row.  Reads input columns B and D
@@ -330,8 +360,12 @@ def _get_share_balance_before_row(ws, insert_row: int):
                 delta = Decimal(str(shares_val))
                 balance += delta if typ == "Buy" else -delta
                 found_any = True
-            except Exception:
-                pass
+            except (InvalidOperation, ValueError):
+                w = (f"[WARN] row {r} col D: non-numeric shares "
+                     f"{shares_val!r} — cannot compute share balance")
+                if warnings is not None:
+                    warnings.append(w)
+                return None
         # ROC rows intentionally skipped — they don't affect share count
     return balance if found_any else None
 
@@ -370,10 +404,16 @@ def _parse_qif_date(s: str) -> date | None:
     if m:
         month, day, year2 = int(m.group(1)), int(m.group(2)), int(m.group(3))
         year = 2000 + year2 if year2 < 50 else 1900 + year2
-        return date(year, month, day)
+        try:
+            return date(year, month, day)
+        except ValueError:
+            return None
     m = _RE_STD_DATE.match(s)
     if m:
-        return date(int(m.group(3)), int(m.group(1)), int(m.group(2)))
+        try:
+            return date(int(m.group(3)), int(m.group(1)), int(m.group(2)))
+        except ValueError:
+            return None
     for fmt in ("%m/%d/%Y", "%Y-%m-%d", "%d/%m/%Y"):
         try:
             return datetime.strptime(s, fmt).date()
@@ -417,8 +457,11 @@ def parse_qif_file(qif_path: Path) -> tuple:
             current = {}
             return
         if "trade_date" not in current:
+            if "_bad_date" in current:
+                skipped_actions["BAD-DATE"] = skipped_actions.get("BAD-DATE", 0) + 1
             current = {}
             return
+        current.pop("_bad_date", None)
         transactions.append(dict(current))
         current = {}
 
@@ -466,6 +509,9 @@ def parse_qif_file(qif_path: Path) -> tuple:
             d = _parse_qif_date(body)
             if d:
                 current["trade_date"] = d
+                current.pop("_bad_date", None)
+            else:
+                current["_bad_date"] = body
         elif tag == "N":
             current["action"] = body
         elif tag == "Y":
@@ -477,6 +523,8 @@ def parse_qif_file(qif_path: Path) -> tuple:
         elif tag in ("T", "U"):
             if "amount" not in current:
                 current["amount"] = _parse_qif_decimal(body)
+        elif tag == "O":
+            current["commission"] = _parse_qif_decimal(body)
         elif tag == "M":
             current["memo"] = body
 
@@ -546,6 +594,13 @@ def import_qif_to_acb(
         return {"fatal": f"Cannot read QIF: {err}", "warnings": [], "imported": 0,
                 "skipped": 0, "rows_by_sheet": {}}
 
+    if skipped_actions.get("BAD-DATE"):
+        w = (f"[WARN] {skipped_actions['BAD-DATE']} QIF transaction(s) "
+             f"dropped: unparseable or missing date line")
+        warnings_out.append(w)
+        if verbose:
+            print(w)
+
     if verbose:
         print(f"[QIF-IMPORT] Account:      {account_name or '(not found in file)'}")
         print(f"[QIF-IMPORT] Transactions: {len(transactions)}")
@@ -555,7 +610,8 @@ def import_qif_to_acb(
 
     if not transactions:
         return {"fatal": "No importable transactions found in QIF file.",
-                "warnings": [], "imported": 0, "skipped": 0, "rows_by_sheet": {}}
+                "warnings": warnings_out, "imported": 0, "skipped": 0,
+                "rows_by_sheet": {}}
 
     # --- Map each transaction to a ticker and build row data ---
     rows_by_sheet: dict = {}
@@ -638,6 +694,7 @@ def import_qif_to_acb(
         price  = txn.get("price")
         shares = txn.get("shares")
         amount = txn.get("amount")
+        commission = txn.get("commission")
 
         # A Buy whose memo begins with DRIP (case-insensitive, e.g.
         # "DRIP", "Drip", "Drip VRE") is a true reinvestment: its QIF date
@@ -715,7 +772,7 @@ def import_qif_to_acb(
                 "acb_type":   acb_type,
                 "price":      price,
                 "shares":     shares,
-                "commission": None,
+                "commission": commission,
                 "raw_amount": amount,
                 "drip":       is_drip,
             }
@@ -755,8 +812,11 @@ def import_qif_to_acb(
                 display_price = r["price"]
                 if display_price is None and ws_ro and r.get("raw_amount") is not None:
                     last = _find_last_data_row(ws_ro)
-                    ins  = _find_insertion_row(ws_ro, r["acb_date"], last)
-                    bal  = _get_share_balance_before_row(ws_ro, ins)
+                    ins  = _find_insertion_row(ws_ro, r["acb_date"], last,
+                                               warnings=warnings_out,
+                                               ticker=ticker)
+                    bal  = _get_share_balance_before_row(
+                        ws_ro, ins, warnings=warnings_out)
                     if bal and bal > 0:
                         display_price = _derive_roc_price(r["raw_amount"], bal)
                 print(f"    {r['acb_date']}  {r['acb_type']:4s}  "
@@ -835,6 +895,25 @@ def import_qif_to_acb(
                 "warnings": warnings_out, "imported": 0,
                 "skipped": skipped, "rows_by_sheet": {}}
 
+    # Validate worksheet layout before inserting anything: row 1 must carry
+    # the expected A1/B1 headers ("Date" / "Transaction").
+    for ticker in rows_by_sheet:
+        for sheet_name in wb.sheetnames:
+            if sheet_name.strip().upper() == ticker:
+                ws_check = wb[sheet_name]
+                a1 = ws_check.cell(1, 1).value
+                b1 = ws_check.cell(1, 2).value
+                a1_ok = isinstance(a1, str) and a1.strip().lower() == "date"
+                b1_ok = isinstance(b1, str) and b1.strip().lower() == "transaction"
+                if not (a1_ok and b1_ok):
+                    return {"fatal": (f"Invalid sheet layout in {sheet_name!r}: "
+                                      f"expected row 1 headers A1='Date' and "
+                                      f"B1='Transaction', got A1={a1!r}, "
+                                      f"B1={b1!r}"),
+                            "warnings": warnings_out, "imported": 0,
+                            "skipped": skipped, "rows_by_sheet": {}}
+                break
+
     sheets_written = {}
     rollback       = False
     rollback_reason = ""
@@ -856,10 +935,19 @@ def import_qif_to_acb(
         # Sort all rows for this ticker by acb_date ascending
         rows.sort(key=lambda x: x["acb_date"])
 
+        # Warn on any non-empty col-A value that cannot be parsed as a date
+        for scan_r in range(2, ws.max_row + 1):
+            val_a = ws.cell(scan_r, 1).value
+            if val_a is not None and str(val_a).strip() != "":
+                _parse_cell_date(val_a, warnings=warnings_out,
+                                 context=f"{ticker} row {scan_r}")
+
         # Build duplicate key set from current sheet state
         last_data_row = _find_last_data_row(ws)
-        existing      = _get_existing_rows(ws, last_data_row)
-        drip_existing = _get_drip_keys(ws, last_data_row)
+        existing      = _get_existing_rows(ws, last_data_row,
+                                           warnings=warnings_out, ticker=ticker)
+        drip_existing = _get_drip_keys(ws, last_data_row,
+                                       warnings=warnings_out, ticker=ticker)
 
         # Read reference fonts from the existing sheet ONCE before any insertions
         fonts = _get_ref_fonts(ws, last_data_row)
@@ -873,14 +961,17 @@ def import_qif_to_acb(
 
             # Find insertion row FIRST (needed for ROC price derivation)
             last_data_row = _find_last_data_row(ws)
-            insert_at     = _find_insertion_row(ws, acb_date, last_data_row)
+            insert_at     = _find_insertion_row(ws, acb_date, last_data_row,
+                                                warnings=warnings_out,
+                                                ticker=ticker)
             new_last      = last_data_row + 1
 
             # Derive ROC per-unit price if not in QIF (needs insert position)
             if acb_type == "ROC" and price is None:
                 raw_amount = row_data.get("raw_amount")
                 if raw_amount is not None:
-                    share_bal = _get_share_balance_before_row(ws, insert_at)
+                    share_bal = _get_share_balance_before_row(
+                        ws, insert_at, warnings=warnings_out)
                     if share_bal and share_bal > 0:
                         price = _derive_roc_price(raw_amount, share_bal)
                 if price is None:
@@ -965,6 +1056,20 @@ def import_qif_to_acb(
                 k_cell = ws.cell(insert_at, 11, "DRIP")
                 _apply_cell(k_cell, "General", fonts.get(11, Font()),
                             _COL_ALIGN[11], _BORDER)
+
+            # Warn before overwriting manually entered values in F–J
+            for chk_r in range(insert_at, new_last + 1):
+                for chk_col in (6, 7, 8, 9, 10):
+                    chk_val = ws.cell(chk_r, chk_col).value
+                    if (chk_val is not None
+                            and str(chk_val).strip() != ""
+                            and not str(chk_val).startswith("=")):
+                        w = (f"[WARN] {ticker} row {chk_r} col {chk_col}: "
+                             f"manual value {chk_val!r} overwritten by ACB formula")
+                        if w not in warnings_out:
+                            warnings_out.append(w)
+                        if verbose:
+                            print(w)
 
             # --- Rewrite ALL formulas from inserted row to new last row ---
             _rewrite_formulas_from(ws, insert_at, new_last, fonts)
