@@ -22,6 +22,8 @@ Insertion order: rows are inserted in date order using ws.insert_rows(), exactly
   that already has 2025 rows works correctly.
 """
 
+import filecmp
+import os
 import re
 import shutil
 import tempfile
@@ -777,8 +779,38 @@ def import_qif_to_acb(
                 "warnings": warnings_out, "imported": 0,
                 "skipped": skipped, "rows_by_sheet": {}}
 
-    # Backup before any modification
+    # --- Pre-flight: lock file and writability checks (no mutation yet) ---
     acb_path = Path(acb_path)
+    if not acb_path.is_file():
+        return {"fatal": f"Workbook not found: {acb_path}",
+                "warnings": warnings_out, "imported": 0,
+                "skipped": skipped, "rows_by_sheet": {}}
+
+    lock_path = acb_path.with_name("~$" + acb_path.name)
+    if lock_path.exists():
+        return {"fatal": (f"Workbook appears to be open in Excel "
+                          f"(lock file {lock_path.name} present). "
+                          f"Close it and retry."),
+                "warnings": warnings_out, "imported": 0,
+                "skipped": skipped, "rows_by_sheet": {}}
+
+    try:
+        if not os.access(str(acb_path), os.R_OK | os.W_OK):
+            raise PermissionError(f"workbook is not writable: {acb_path}")
+        if not os.access(str(acb_path.parent), os.W_OK):
+            raise PermissionError(
+                f"workbook directory is not writable: {acb_path.parent}")
+        # Probe directory write permission without touching the workbook
+        fd, probe_name = tempfile.mkstemp(
+            prefix=".qimpexp_write_test_", dir=str(acb_path.parent))
+        os.close(fd)
+        os.unlink(probe_name)
+    except OSError as exc:
+        return {"fatal": f"Workbook or folder is not writable: {exc}",
+                "warnings": warnings_out, "imported": 0,
+                "skipped": skipped, "rows_by_sheet": {}}
+
+    # Backup before any modification
     timestamp   = datetime.now().strftime("%Y%m%d_%H%M%S")
     backup_name = f"{acb_path.stem}_backup_{timestamp}{acb_path.suffix}"
     backup_path = acb_path.with_name(backup_name)
@@ -965,14 +997,12 @@ def import_qif_to_acb(
 
     if rollback:
         if verbose:
-            print(f"[ROLLBACK] {rollback_reason}")
-        try:
-            shutil.copy2(str(backup_path), str(acb_path))
-            warnings_out.append(f"[ROLLBACK] Restored from backup. Reason: {rollback_reason}")
-        except OSError as exc:
-            warnings_out.append(f"[ERROR] Rollback failed: {exc}")
+            print(f"[ABORT] {rollback_reason}")
+        warnings_out.append(
+            f"[WARN] {rollback_reason} — workbook left untouched on disk."
+        )
         return {
-            "fatal":         rollback_reason,
+            "fatal":         f"{rollback_reason} — workbook left untouched",
             "warnings":      warnings_out,
             "imported":      0,
             "skipped":       skipped + late_skipped,
@@ -980,12 +1010,43 @@ def import_qif_to_acb(
             "backup_path":   str(backup_path),
         }
 
+    # Atomic save: write to a sibling temp file, fsync, then replace in place.
+    tmp_path = acb_path.with_name(
+        f"{acb_path.stem}.{os.getpid()}.tmp{acb_path.suffix}")
     try:
-        wb.save(str(acb_path))
+        wb.save(str(tmp_path))
+        try:
+            with open(tmp_path, "r+b") as f:
+                f.flush()
+                os.fsync(f.fileno())
+        except OSError:
+            pass
+        os.replace(str(tmp_path), str(acb_path))
     except Exception as exc:
-        return {"fatal": f"Cannot save workbook: {exc}",
-                "warnings": warnings_out, "imported": imported,
-                "skipped": skipped, "rows_by_sheet": rows_by_sheet,
+        try:
+            if tmp_path.exists():
+                tmp_path.unlink()
+        except OSError:
+            pass
+        # Restore original only if the target was altered or is missing.
+        restore_msg = ""
+        try:
+            altered = (not acb_path.exists()
+                       or not filecmp.cmp(str(backup_path), str(acb_path),
+                                          shallow=False))
+            if altered:
+                shutil.copy2(str(backup_path), str(acb_path))
+                restore_msg = " — restored from backup"
+                warnings_out.append(
+                    f"[ROLLBACK] Restored workbook from backup: {backup_path}")
+        except OSError as exc2:
+            restore_msg = f" — ROLLBACK FAILED: {exc2}"
+            warnings_out.append(f"[ERROR] Rollback failed: {exc2}")
+        warnings_out.append(f"[BACKUP] {backup_path}")
+        return {"fatal": f"Cannot save workbook: {exc}{restore_msg}",
+                "warnings": warnings_out, "imported": 0,
+                "skipped": skipped + late_skipped,
+                "rows_by_sheet": rows_by_sheet,
                 "backup_path": str(backup_path)}
 
     return {

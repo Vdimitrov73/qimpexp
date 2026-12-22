@@ -11,16 +11,19 @@ Provides:
   canadian_holidays(year)   -> frozenset[date]
 
 Holiday rules (TSX-observed):
-  New Year's Day       Jan 1 (observed Mon if weekend)
-  Family Day           3rd Monday of February  (Ontario/TSX)
+  New Year's Day       Jan 1 (observed following Monday if weekend)
+  Family Day           3rd Monday of February (Ontario/TSX, from 2008)
   Good Friday          Friday before Easter Sunday
   Victoria Day         Last Monday before May 25
-  Canada Day           Jul 1 (observed Mon/Tue if weekend)
+  Canada Day           Jul 1 (observed following Monday if weekend)
   Civic Holiday        1st Monday of August
   Labour Day           1st Monday of September
   Thanksgiving         2nd Monday of October
-  Christmas Day        Dec 25 (observed Mon if weekend)
-  Boxing Day           Dec 26 (observed, adjusted if Christmas shifts)
+  Christmas Day        Dec 25 (observed following Monday if weekend)
+  Boxing Day           Dec 26 (next free weekday if weekend or colliding
+                       with observed Christmas)
+
+  _SPECIAL_CLOSURES    ad-hoc exchange closures not covered by the rules
 
 Note: Remembrance Day (Nov 11) is NOT a TSX holiday.
 """
@@ -52,13 +55,28 @@ def _easter_sunday(year: int) -> date:
 
 
 def _observed(d: date) -> date:
-    """TSX observes Saturday holidays on the preceding Friday,
-    Sunday holidays on the following Monday."""
-    if d.weekday() == 5:   # Saturday -> preceding Friday
-        return d - timedelta(1)
-    if d.weekday() == 6:   # Sunday -> following Monday
+    """TSX observes a weekend holiday on the following Monday."""
+    if d.weekday() == 5:   # Saturday -> Monday
+        return d + timedelta(2)
+    if d.weekday() == 6:   # Sunday -> Monday
         return d + timedelta(1)
     return d
+
+
+def _next_free_weekday(d: date, taken: set) -> date:
+    """Advance *d* to the earliest weekday that is not in *taken*."""
+    while d.weekday() >= 5 or d in taken:
+        d += timedelta(1)
+    return d
+
+
+# Ad-hoc TSX closures not captured by the recurring rules. Add historical or
+# exchange-announced closures here, e.g.:
+#   date(2001, 9, 11), ... date(2001, 9, 14)  # September 11 closures
+#   date(2003, 8, 14)                          # Northeast blackout
+#   date(2018, 12, 5)                          # Day of mourning (G.H.W. Bush)
+#   date(2022, 9, 19)                          # Day of mourning (Queen Elizabeth II)
+_SPECIAL_CLOSURES = frozenset()
 
 
 def _nth_monday(year: int, month: int, n: int) -> date:
@@ -87,8 +105,9 @@ def canadian_holidays(year: int) -> frozenset:
     # New Year's Day
     h.add(_observed(date(year, 1, 1)))
 
-    # Family Day (3rd Monday of February — Ontario/TSX)
-    h.add(_nth_monday(year, 2, 3))
+    # Family Day (3rd Monday of February — Ontario/TSX, since 2008)
+    if year >= 2008:
+        h.add(_nth_monday(year, 2, 3))
 
     # Good Friday
     h.add(_easter_sunday(year) - timedelta(2))
@@ -108,18 +127,25 @@ def canadian_holidays(year: int) -> frozenset:
     # Thanksgiving (2nd Monday of October)
     h.add(_nth_monday(year, 10, 2))
 
-    # Christmas Day (observed)
+    # Christmas Day (observed following Monday if weekend)
     xmas = _observed(date(year, 12, 25))
     h.add(xmas)
 
-    # Boxing Day (Dec 26, adjusted so it doesn't clash with observed Christmas)
-    boxing = date(year, 12, 26)
-    boxing = _observed(boxing)
-    if boxing == xmas:           # e.g. Xmas on Sun->Mon, Boxing would also be Mon
-        boxing += timedelta(1)
-    h.add(boxing)
+    # Boxing Day (Dec 26): if weekend or colliding with observed Christmas,
+    # advance to the next weekday that is not already a holiday.
+    h.add(_next_free_weekday(date(year, 12, 26), h))
+
+    # Ad-hoc closures falling in this year
+    for d in _SPECIAL_CLOSURES:
+        if d.year == year:
+            h.add(d)
 
     return frozenset(h)
+
+
+def _is_holiday(d: date) -> bool:
+    """True if *d* is a TSX holiday (checks adjacent years for safety)."""
+    return any(d in canadian_holidays(y) for y in (d.year - 1, d.year, d.year + 1))
 
 
 # ---------------------------------------------------------------------------
@@ -130,7 +156,7 @@ def is_trading_day(d: date) -> bool:
     """Return True if *d* is a TSX trading day."""
     if d.weekday() >= 5:  # weekend
         return False
-    return d not in canadian_holidays(d.year)
+    return not _is_holiday(d)
 
 
 def next_trading_day(d: date) -> date:
@@ -139,12 +165,8 @@ def next_trading_day(d: date) -> date:
     Used to convert trade date -> settlement date (T+1).
     """
     candidate = d + timedelta(1)
-    # Cache holiday sets for both the starting year and the next
-    # (Dec 31 → Jan 2 crosses a year boundary)
-    h = canadian_holidays(candidate.year)
-    while candidate.weekday() >= 5 or candidate in h:
+    while candidate.weekday() >= 5 or _is_holiday(candidate):
         candidate += timedelta(1)
-        h = canadian_holidays(candidate.year)
     return candidate
 
 
@@ -154,8 +176,6 @@ def prev_trading_day(d: date) -> date:
     Used to convert settlement date -> trade date (T-1).
     """
     candidate = d - timedelta(1)
-    h = canadian_holidays(candidate.year)
-    while candidate.weekday() >= 5 or candidate in h:
+    while candidate.weekday() >= 5 or _is_holiday(candidate):
         candidate -= timedelta(1)
-        h = canadian_holidays(candidate.year)
     return candidate
