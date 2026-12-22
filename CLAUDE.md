@@ -8,10 +8,10 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - **Run tests**: `python -m pytest test_qimpexp.py -v` or `python -m unittest test_qimpexp.py -v`
 - **Single test class**: `python -m unittest test_qimpexp.TestROCShareFix -v`
 - **Single test**: `python -m unittest test_qimpexp.TestROCShareFix.test_phantom_amount_correct -v`
-- **Install deps**: `pip install openpyxl`
-- **Build exe**: `pyinstaller --onefile --console --name qimpexp --hidden-import openpyxl qimpexp.py`
-- **Git tag/release**: `git tag -a v1.0.0 -m "v1.0.0" && git push origin v1.0.0` (triggers CI)
-- **CI**: GitHub Actions (`.github/workflows/build_exe.yml`) + GitLab CI (`.gitlab-ci.yml`) — both build .exe + release ZIP on version tags
+- **Install deps**: `pip install -r requirements.txt` (build deps: `pip install -r requirements.txt -r requirements-build.txt`)
+- **Build exe**: `pyinstaller --onefile --console --name qimpexp --hidden-import openpyxl --hidden-import openpyxl.styles --hidden-import openpyxl.utils --hidden-import openpyxl.workbook --version-file version.txt qimpexp.py`
+- **Git tag/release**: `git tag -a v1.0.0 -m "v1.0.0" && git push origin v1.0.0` (`origin` is GitLab; triggers GitLab CI, GitHub mirror receives the tag and runs GitHub Actions)
+- **CI**: GitHub Actions (`.github/workflows/build_exe.yml`) + GitLab CI (`.gitlab-ci.yml`) — both run tests, build .exe + release ZIP on version tags
 
 ## Project structure
 

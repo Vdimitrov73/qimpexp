@@ -18,9 +18,6 @@ qimpexp_run.bat
 !tests/data/*.qif
 !tests/data/*.QIF
 
-# ── Tests (local only) ────────────────────────────────────────────────────────
-test_qimpexp.py
-
 # ── Python ────────────────────────────────────────────────────────────────────
 __pycache__/
 *.py[cod]

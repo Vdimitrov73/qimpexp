@@ -16,7 +16,7 @@ if not exist "build_env\Scripts\python.exe" (
   python -m venv build_env || exit /b 1
 )
 echo Installing build deps into venv...
-build_env\Scripts\python -m pip install openpyxl pyinstaller || exit /b 1
+build_env\Scripts\python -m pip install -r requirements.txt -r requirements-build.txt || exit /b 1
 set PY=build_env\Scripts\python
 
 if exist "qimpexp.exe" (
@@ -24,6 +24,9 @@ if exist "qimpexp.exe" (
   echo Backing up stale exe to qimpexp_backup_!TS!.exe
   copy /y "qimpexp.exe" "qimpexp_backup_!TS!.exe" >nul || exit /b 1
 )
+
+echo Cleaning old build output...
+if exist "dist" rmdir /s /q "dist"
 
 echo Building qimpexp.exe from working tree...
 %PY% -m PyInstaller --onefile --console --name qimpexp ^

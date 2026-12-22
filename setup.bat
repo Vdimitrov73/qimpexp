@@ -22,7 +22,7 @@ if %errorlevel% neq 0 (
 
 echo  Installing required packages...
 python -m pip install --upgrade pip --quiet
-python -m pip install openpyxl --quiet
+python -m pip install -r requirements.txt --quiet
 
 if %errorlevel% neq 0 (
     echo.

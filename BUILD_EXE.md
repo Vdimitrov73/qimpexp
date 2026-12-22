@@ -25,9 +25,10 @@ To bypass the warning:
 2. Click **"Run anyway"**
 
 If you prefer not to trust the pre-built `.exe`, you can build it yourself
-from the source code in under five minutes — instructions below. You will
-get the exact same result, built on your own machine, which Windows trusts
-automatically.
+from the source code in under five minutes — instructions below. Locally
+built binaries are not guaranteed to be bit-for-bit identical to the CI
+artifacts (PyInstaller embeds build metadata), but they are built from the
+same source.
 
 ---
 
@@ -41,7 +42,7 @@ automatically.
 ### Step 1 — Install PyInstaller and dependencies
 
 ```
-pip install pyinstaller openpyxl
+pip install -r requirements.txt -r requirements-build.txt
 ```
 
 `openpyxl` is the only third-party runtime dependency. `pyinstaller` is the
@@ -52,7 +53,7 @@ build tool only — it is not bundled into the exe.
 From the `qimpexp` folder:
 
 ```
-pyinstaller --onefile --console --name qimpexp --hidden-import openpyxl --version-file version.txt qimpexp.py
+pyinstaller --onefile --console --name qimpexp --hidden-import openpyxl --hidden-import openpyxl.styles --hidden-import openpyxl.utils --hidden-import openpyxl.workbook --version-file version.txt qimpexp.py
 ```
 
 This produces `dist\qimpexp.exe`. The build takes 30–60 seconds.
@@ -88,35 +89,41 @@ The release ZIP (`qimpexp_vX.Y.Z.zip`) contains:
 |------|-------------|
 | `qimpexp.exe` | Standalone Windows executable |
 | `README.FIRST.txt` | Quick-start guide |
-| `sample_data/account_periods.json` | Example account period config |
-| `sample_data/security_map.json` | Example security name mapping |
-| `sample_data/*.qif` | Example QIF output files |
+| `acb_worksheet_template.xlsx` | ACB workbook template |
+| `account_periods_template.json` | Example account period config |
+| `security_map_template.json` | Example security name mapping |
 
 ---
 
 ## Notes for the CI/CD release build (maintainer only)
 
-### GitHub Actions
+### GitLab CI (`origin`)
 
-The pre-built `.exe` in GitHub Releases is produced by `.github/workflows/build_exe.yml`
-on a clean `windows-latest` runner. The build command is identical to Step 2 above.
-The resulting binary is attached to the release automatically.
+`origin` is the GitLab repository (`gitlab.com/vdimitrov_73/qimpexp`). The
+GitLab pipeline (`.gitlab-ci.yml`) uses a `saas-windows-medium-amd64` runner,
+runs the test suite, builds the `.exe` with the same flags as Step 2 above,
+and publishes the release. `origin/main` is mirrored to GitHub.
 
-To trigger a new GitHub release:
+To trigger a new release:
 
 ```
 git tag -a v1.0.0 -m "v1.0.0"
 git push origin v1.0.0
 ```
 
-### GitLab CI
+### GitHub Actions (mirror)
 
-The GitLab pipeline (`.gitlab-ci.yml`) uses a `saas-windows-medium-amd64` runner
-and produces the same artifact. To trigger:
+The GitHub repository is a mirror of GitLab; there is no `github` remote
+configured by default. When the tag is propagated to GitHub, `.github/workflows/build_exe.yml`
+runs on a clean `windows-latest` runner and builds its own release artifact
+(GitHub and GitLab builds are produced independently and are not guaranteed
+to be byte-for-byte identical). The resulting binary is attached to the
+GitHub release automatically.
+
+If you have added a `github` remote, you can push the tag there manually:
 
 ```
-git tag -a v1.0.0 -m "v1.0.0"
-git push gitlab v1.0.0
+git push github v1.0.0
 ```
 
 ---
@@ -130,5 +137,7 @@ on GitHub and GitLab. To verify on Windows:
 certutil -hashfile qimpexp.exe SHA256
 ```
 
-Compare the output to the hash in the release notes. If they match, the
-file is byte-for-byte identical to what was built by the CI workflow.
+Compare the output to the hash in the release notes for the page you
+downloaded from (GitLab and GitHub publish separate builds with separate
+hashes). If they match, the file is identical to the artifact published for
+that release.
